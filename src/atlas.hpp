@@ -19,6 +19,11 @@ inline Pixel texel(Tile t, int x, int y) {
     };
     if (t==Tile::Turf) t=(y>=12-int(noise(x/2,3)%3)) ? Tile::Grass : Tile::Soil;
     switch (t) {
+        case Tile::Trace: case Tile::Live: {
+            int a=std::abs(2*x-15),b=std::abs(2*y-15);
+            if(std::min(a,b)>3 && a+b>10)return color(38,43,55);
+            return t==Tile::Live?color(255,68,42):color(148,28,51);
+        }
         case Tile::Grass: if (r%13==0) d+=17; return color(144,190,79);
         case Tile::Soil: if (r%8==0) d-=22; return color(157,99,66);
         case Tile::Rock: if (y%7==0 && r%3) d-=11; return color(135,129,130);

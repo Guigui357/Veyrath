@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "mesh.hpp"
+#include "daylight.hpp"
 #include "atlas.hpp"
 #include "frustum.hpp"
 
@@ -27,6 +28,8 @@ class Renderer {
     GLuint program{}, texture{}, ebo{};
     int indexCapacity{};
     GLenum indexType=GL_UNSIGNED_SHORT;
+    GLuint sky{},skyVao{};
+    GLint skyMatrix{},sunDir{},edge{},topColor{},stars{},mist{},tint{};
     GLint vp{}, base{}, focus{};
     GLenum depth{};
 
@@ -93,6 +96,48 @@ private:
 
 public:
     bool init(World& world,bool progressive=false) {
+        sky=glCreateProgram();
+        if(!attach(sky,GL_VERTEX_SHADER,R"(#version 300 es
+            uniform mat4 viewMatrix;
+            out highp vec3 ray;
+            void main(){
+                vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
+                mat4 m=transpose(viewMatrix);
+                vec3 r=m[0].xyz,u=m[1].xyz;
+                ray=m[3].xyz+r*p.x/dot(r,r)+u*p.y/dot(u,u);
+                gl_Position=vec4(p,0.,1.);
+            })") || !attach(sky,GL_FRAGMENT_SHADER,R"(#version 300 es
+            precision highp float;
+            in highp vec3 ray;
+            uniform vec3 sunDir,edge,topColor;
+            uniform float stars;
+            out vec4 color;
+            void main(){
+                vec3 d=normalize(ray);
+                vec3 rgb=mix(edge,topColor,smoothstep(0.,.85,d.y));
+                if(stars>.01 && d.y>.05){
+                    vec2 q=d.xz/(1.+d.y)*126.;
+                    vec3 h=fract(floor(q).xyx*vec3(.1031,.1030,.0973));
+                    h+=dot(h,h.yzx+33.33);
+                    float k=fract((h.x+h.y)*h.z);
+                    rgb+=stars*smoothstep(.05,.3,d.y)*step(.978,k)*(1.-smoothstep(.035,.15,length(fract(q)-.5)));
+                }
+                float a=dot(d,sunDir);
+                rgb+=vec3(1.,.64,.25)*.45*smoothstep(.945,1.,a);
+                rgb=mix(rgb,vec3(1.,.97,.78),smoothstep(.9975,.998,a));
+                rgb+=vec3(.18,.26,.44)*.42*smoothstep(.96,1.,-a);
+                rgb=mix(rgb,vec3(.85,.92,1.),smoothstep(.998,.9984,-a));
+                color=vec4(rgb,1.);
+            })"))return false;
+        glLinkProgram(sky);
+        GLint linked=0;glGetProgramiv(sky,GL_LINK_STATUS,&linked);
+        if(!linked)return false;
+        glGenVertexArrays(1,&skyVao);
+        skyMatrix=glGetUniformLocation(sky,"viewMatrix");
+        sunDir=glGetUniformLocation(sky,"sunDir");
+        edge=glGetUniformLocation(sky,"edge");
+        topColor=glGetUniformLocation(sky,"topColor");
+        stars=glGetUniformLocation(sky,"stars");
         program=glCreateProgram();
         if (!attach(program,GL_VERTEX_SHADER,R"(#version 300 es
             layout(location=0) in vec4 posTile;
@@ -122,13 +167,15 @@ public:
             in highp float distanceZ;
             in highp vec3 offsetToFocus;
             uniform sampler2D atlas;
+            uniform vec3 mist,tint;
             out vec4 color;
             void main() {
                 // Derivadas contínuas, antes do fract, evitam saltos de mip nas emendas.
                 vec2 st=(cell+clamp(fract(uv),.001,.999))*.25;
                 vec3 albedo=textureGrad(atlas,st,dFdx(uv)*.25,dFdy(uv)*.25).rgb;
                 float haze=smoothstep(14.,110.,distanceZ);
-                color=vec4(mix(albedo*light,vec3(.65,.84,.94),haze),1.);
+                bool glow=(cell.x==3. && (cell.y==2. || cell.y==3.));
+                color=vec4(mix(glow?albedo:albedo*light*tint,mist,haze),1.);
                 vec3 a=abs(offsetToFocus);
                 if (max(max(a.x,a.y),a.z)<.5001) {
                     // Segunda maior componente. Só realça a borda do voxel atingido.
@@ -146,6 +193,7 @@ public:
             return false;
         }
         glUseProgram(program);
+        mist=glGetUniformLocation(program,"mist");tint=glGetUniformLocation(program,"tint");
         focus=glGetUniformLocation(program,"focus");
         vp=glGetUniformLocation(program,"vp");
         base=glGetUniformLocation(program,"base");
@@ -205,12 +253,22 @@ public:
         ensureIndices(required);
     }
 
-    Frame draw(const std::array<float,16>& matrix, bool cull, Point target={-2,-2,-2}, bool keepDepth=false) const {
+    Frame draw(const std::array<float,16>& matrix, bool cull, Point target={-2,-2,-2}, bool keepDepth=false,float seconds=0) const {
+        auto skyState=skyAtTime(seconds);
+        auto rgb=[](GLint loc,Vec3 v){glUniform3f(loc,v.x,v.y,v.z);};
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_DEPTH_TEST);
+        glUseProgram(sky);glBindVertexArray(skyVao);
+        glUniformMatrix4fv(skyMatrix,1,GL_FALSE,matrix.data());
+        rgb(sunDir,skyState.sun);rgb(edge,skyState.horizon);rgb(topColor,skyState.zenith);
+        glUniform1f(stars,skyState.stars);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        glEnable(GL_DEPTH_TEST);
         glUseProgram(program);
         glUniform3f(focus,target[0]+.5f,target[1]+.5f,target[2]+.5f);
         Frame stats{};
         const Frustum frustum(matrix);
-        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        rgb(mist,skyState.horizon);rgb(tint,skyState.tint);
         glUniformMatrix4fv(vp,1,GL_FALSE,matrix.data());
         for (const auto& g:chunks) {
             if (g.quads==0) continue;
@@ -234,6 +292,7 @@ public:
         }
         glDeleteBuffers(1,&ebo);
         glDeleteTextures(1,&texture);
+        glDeleteVertexArrays(1,&skyVao);glDeleteProgram(sky);
         glDeleteProgram(program);
     }
 };

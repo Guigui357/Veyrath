@@ -83,18 +83,27 @@ struct Infinite {
     }
     bool save(const std::string& path,const World& w,const Camera& c,const Survival& s,int selected,bool third){
         if(!active||path.empty())return false;collect(w);
+        {
+            std::ifstream previous(path);
+            std::string header;
+            if(previous>>header && header=="VEYRATH62"){
+                std::error_code error;
+                std::filesystem::copy_file(path,path+".62.bak",std::filesystem::copy_options::skip_existing,error);
+                if(error)return false;
+            }
+        }
         std::ofstream f(path+".tmp",std::ios::binary|std::ios::trunc);
-        f<<"VEYRATH62 "<<seed<<' '<<ox<<' '<<oz<<' '<<c.eye.x<<' '<<c.eye.y<<' '<<c.eye.z<<' '<<c.yaw<<' '<<c.pitch<<' '<<s.enabled<<' '<<s.energy<<' '<<s.food<<' '<<s.health<<' '<<s.clock<<' '<<selected<<' '<<third<<' ';
+        f<<"VEYRATH63 "<<seed<<' '<<ox<<' '<<oz<<' '<<c.eye.x<<' '<<c.eye.y<<' '<<c.eye.z<<' '<<c.yaw<<' '<<c.pitch<<' '<<s.enabled<<' '<<s.energy<<' '<<s.food<<' '<<s.health<<' '<<s.clock<<' '<<selected<<' '<<third<<' ';
         for(int n:s.stock)f<<n<<' '; f<<changes.size()<<'\n';
         for(auto& [p,b]:changes)f<<p[0]<<' '<<p[1]<<' '<<p[2]<<' '<<int(b)<<'\n';
         f.close();if(!f)return false;std::error_code ec;std::filesystem::rename(path+".tmp",path,ec);return !ec;
     }
     bool load(const std::string& path,World& w,Camera& c,Survival& s,int& selected,bool& third){
         std::ifstream f(path); Infinite next; Camera cam; Survival sv; int sel;bool view;std::string magic;size_t count;
-        if(!(f>>magic>>next.seed>>next.ox>>next.oz>>cam.eye.x>>cam.eye.y>>cam.eye.z>>cam.yaw>>cam.pitch>>sv.enabled>>sv.energy>>sv.food>>sv.health>>sv.clock>>sel>>view)||magic!="VEYRATH62")return false;
-        for(int& n:sv.stock)if(!(f>>n)||n<0||n>9999)return false;
-        if(!(f>>count)||count>2000000||sel<0||sel>=6||!std::isfinite(cam.eye.x)||!std::isfinite(cam.eye.y)||!std::isfinite(cam.eye.z)||cam.eye.x<0||cam.eye.x>=144||cam.eye.z<0||cam.eye.z>=144||cam.eye.y<0||cam.eye.y>=32||std::abs(double(next.ox))>1000000000||std::abs(double(next.oz))>1000000000)return false;
-        for(size_t i=0;i<count;++i){Point p;int b;if(!(f>>p[0]>>p[1]>>p[2]>>b)||p[1]<0||p[1]>=32||b<0||b>int(Block::Water)||std::abs(double(p[0]))>1000000000||std::abs(double(p[2]))>1000000000)return false;next.changes[p]=Block(b);}
+        if(!(f>>magic>>next.seed>>next.ox>>next.oz>>cam.eye.x>>cam.eye.y>>cam.eye.z>>cam.yaw>>cam.pitch>>sv.enabled>>sv.energy>>sv.food>>sv.health>>sv.clock>>sel>>view)||(magic!="VEYRATH62"&&magic!="VEYRATH63"))return false;
+        for(int i=0;i<(magic=="VEYRATH62"?6:9);++i){int& n=sv.stock[i];if(!(f>>n)||n<0||n>9999)return false;}
+        if(!(f>>count)||count>2000000||sel<0||sel>=9||!std::isfinite(cam.eye.x)||!std::isfinite(cam.eye.y)||!std::isfinite(cam.eye.z)||cam.eye.x<0||cam.eye.x>=144||cam.eye.z<0||cam.eye.z>=144||cam.eye.y<0||cam.eye.y>=32||std::abs(double(next.ox))>1000000000||std::abs(double(next.oz))>1000000000)return false;
+        for(size_t i=0;i<count;++i){Point p;int b;if(!(f>>p[0]>>p[1]>>p[2]>>b)||p[1]<0||p[1]>=32||b<0||b>int(Block::LampOn)||std::abs(double(p[0]))>1000000000||std::abs(double(p[2]))>1000000000)return false;next.changes[p]=Block(b);}
         next.active=true;next.fill(w);*this=std::move(next);c=cam;s=sv;selected=sel;third=view;return true;
     }
 };

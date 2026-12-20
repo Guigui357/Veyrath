@@ -9,11 +9,11 @@ namespace voxel {
 constexpr int N = 16;
 using Point = std::array<int,3>;
 using Byte = std::uint8_t;
-enum class Block : Byte { Air, Grass, Soil, Rock, Sand, Bark, Pine, Honey, Jade, Brick, Amber, Snow, Water1, Water2, Water3, Water4, Water5, Water6, Water7, Water };
-enum class Tile : Byte { Grass, Turf, Soil, Rock, Sand, Bark, Rings, Pine, Honey, Jade, Brick, Amber, Snow, Water };
+enum class Block : Byte { Air, Grass, Soil, Rock, Sand, Bark, Pine, Honey, Jade, Brick, Amber, Snow, Water1, Water2, Water3, Water4, Water5, Water6, Water7, Water, Wire, WireOn, Switch, SwitchOn, Lamp, LampOn };
+enum class Tile : Byte { Grass, Turf, Soil, Rock, Sand, Bark, Rings, Pine, Honey, Jade, Brick, Amber, Snow, Water, Trace, Live };
 
 constexpr int level(Block b) {
-    return b>=Block::Water1 ? int(b)-int(Block::Water1)+1 : 0;
+    return b>=Block::Water1 && b<=Block::Water ? int(b)-int(Block::Water1)+1 : 0;
 }
 constexpr Block water(int volume) {
     return volume ? Block(int(Block::Water1)+volume-1) : Block::Air;
@@ -24,6 +24,12 @@ constexpr Point shifted(Point p,int axis,int step) { p[axis]+=step; return p; }
 constexpr Tile faceTile(Block b, int axis, int sign) {
     if (level(b)) return Tile::Water;
     switch (b) {
+        case Block::Wire: return Tile::Trace;
+        case Block::WireOn: return Tile::Live;
+        case Block::Switch: return axis==1?Tile::Trace:Tile::Jade;
+        case Block::SwitchOn: return axis==1?Tile::Live:Tile::Honey;
+        case Block::Lamp: return axis==1?Tile::Brick:Tile::Snow;
+        case Block::LampOn: return Tile::Amber;
         case Block::Grass: return axis != 1 ? Tile::Turf : sign > 0 ? Tile::Grass : Tile::Soil;
         case Block::Bark: return axis == 1 ? Tile::Rings : Tile::Bark;
         case Block::Soil: return Tile::Soil;
@@ -56,6 +62,7 @@ class World {
     static Point local(Point p) { return {p[0]%N,p[1]%N,p[2]%N}; }
     static Point grid(Point p) { return {p[0]/N,p[1]/N,p[2]/N}; }
 public:
+    bool powerDirty=true;
     bool valid(Point p) const {
         for (int d=0; d<3; ++d) if (p[d]<0 || p[d]>=dims[d]*N) return false;
         return true;
@@ -95,6 +102,7 @@ private:
         auto& old=own.at(l);
         if (old==b) return;
         if (notify && tracking) edits.push_back(p);
+        if(old>=Block::Wire||b>=Block::Wire)powerDirty=true;
         old=b;
         pending=own.dirty=true;
         // Só os seis vizinhos ortogonais podem compartilhar uma face.

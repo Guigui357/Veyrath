@@ -264,7 +264,7 @@ public:
         }
         box(center,2,2,1,white);
     }
-    void draw(int w,int h,const Controls& c,bool touch,bool hit,const LinkUI& ui,const Survival* survival=nullptr, bool menu=false, bool started=false) {
+    void draw(int w,int h,const Controls& c,bool touch,bool hit,const LinkUI& ui,const Survival* survival=nullptr, bool menu=false, bool started=false,bool crafting=false) {
         vertices.clear();
         s=c.ui.scale;
         if (!ui.open) gameplay(w,h,c,touch,hit);
@@ -284,7 +284,48 @@ public:
             }
         }
         connection(w,h,ui);
+        if(!menu&&!ui.open&&survival){
+            int minutes=skyAtTime(survival->clock).minutes;
+            char hour[16];SDL_snprintf(hour,sizeof hour,"%02d:%02d",minutes/60,minutes%60);
+            auto clockPos=c.ui.shatter+Pos{-79*s,0};
+            box(clockPos,82,30,8,ink);text(clockPos,hour,1.8f,gold);
+            for(int i=0;i<2;++i){
+                Pos p=ui.tab+Pos{48.f,66.f+46*i}*s;
+                box(p,96,40,10,ink);text(p,i?"USAR":"CRAFT",2,white);
+            }
+            if(c.selected>=6&&c.selected<9){
+                char label[40];
+                SDL_snprintf(label,sizeof label,"%s  %d",recipes[c.selected-6].name,survival->stock[c.selected]);
+                Pos p=c.ui.bar+Pos{0,-62*s};
+                box(p,170,28,8,ink);text(p,survival->enabled?label:recipes[c.selected-6].name,1.6f,gold);
+            }
+        }
         if (!menu && !ui.open) { box({w*.5f, h*.10f},110,32,7,ink); text({w*.5f,h*.10f},"MENU",1.5f,white); }
+        if(crafting && survival){
+            vertices.clear();
+            auto at=[&](float x,float y){return ui.center+Pos{x,y}*s;};
+            const Pixel panel{13,28,40,252},mint{111,241,192,255},dim{138,153,164,255};
+            box({w*.5f,h*.5f},w/s+2,h/s+2,0,shade);
+            box(ui.center,342,344,16,panel);
+            text(at(0,-145),"OFICINA REDSTONE",2,gold);
+            char buf[64];
+            SDL_snprintf(buf,sizeof buf,"MADEIRA %d / PEDRA %d",survival->stock[3],survival->stock[1]);
+            text(at(0,-111),survival->enabled?buf:"CRIATIVO",1.45f,white);
+            const char* costs[]={"1 MADEIRA 1 PEDRA","1 MADEIRA 1 FIO","2 PEDRA 1 FIO"};
+            for(int i=0;i<3;++i){
+                float y=-54.f+62*i;
+                bool can=survival->canCraft(i), equip=!survival->enabled||survival->stock[6+i]>0;
+                box(at(-50,y),216,52,8,{28,54,67,255});
+                box(at(111,y),94,52,8,equip?Pixel{21,100,89,255}:shade);
+                SDL_snprintf(buf,sizeof buf,"FAZER %d %s",recipes[i].out,recipes[i].name);
+                text(at(-50,y-10),survival->enabled?buf:recipes[i].name,1.5f,can||!survival->enabled?mint:dim);
+                text(at(-50,y+11),survival->enabled?costs[i]:"LIVRE",1.3f,white);
+                SDL_snprintf(buf,sizeof buf,"%d",survival->stock[6+i]);
+                text(at(111,y-10),"EQUIPAR",1.5f,equip?white:dim);
+                text(at(111,y+11),survival->enabled?buf:"LIVRE",1.4f,gold);
+            }
+            box(at(0,135),292,40,10,shade);text(at(0,135),"VOLTAR",2,white);
+        }
         if(menu) {
             vertices.clear();
             s=std::min(w/440.f,h/300.f);

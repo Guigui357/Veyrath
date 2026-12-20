@@ -12,6 +12,7 @@
 #include "avatars.hpp"
 #include "survival.hpp"
 #include "infinite.hpp"
+#include "circuit.hpp"
 using voxel::LinkUI;
 
 struct App {
@@ -38,6 +39,7 @@ struct App {
     voxel::Infinite infinite;
     std::string savePath;
     Uint64 lastSave=0;
+    bool crafting=false;
     bool menu=true, started=false;
     Uint64 lastTitle{};
     voxel::Controls input;
@@ -139,6 +141,7 @@ static void service(App& a,float dt) {
     a.ui.percent=a.net->progress();
     if (!a.net->ready()) return;
     if (a.ui.state==LinkUI::Dialing) {
+        if(a.input.selected>=6)a.input.selected=0;
         a.solo=a.camera;
         a.camera=a.net->spawn;
         a.ui.state=LinkUI::Online;
@@ -167,7 +170,7 @@ static void layout(App& a) {
 }
 
 static void mouseCapture(App& a) {
-    bool want=!a.menu && !a.touch && !a.ui.open && !a.test && !a.capture && !a.paused &&
+    bool want=!a.crafting && !a.menu && !a.touch && !a.ui.open && !a.test && !a.capture && !a.paused &&
         (SDL_GetWindowFlags(a.window)&SDL_WINDOW_INPUT_FOCUS);
     if(want!=a.grabbed) {
         if(SDL_SetWindowRelativeMouseMode(a.window,want)) a.grabbed=want;
@@ -208,6 +211,38 @@ static void events(App& a,const SDL_Event& e) {
     using namespace voxel;
     auto& c=a.input;
     constexpr Pointer mouse{0,0};
+    if(!a.menu && !a.ui.open && !a.net){
+        auto use=[&](){
+            auto hit=raycast(a.world,a.camera.eye,a.camera.front());
+            if(hit)togglePower(a.world,hit->cell);
+        };
+        if(e.type==SDL_EVENT_KEY_DOWN&&!e.key.repeat){
+            if(e.key.key==SDLK_C||(a.crafting&&e.key.key==SDLK_ESCAPE)){
+                a.crafting=!a.crafting;resetInput(a);return;
+            }
+            if(!a.crafting&&e.key.key==SDLK_E){use();return;}
+        }
+        if(e.type==SDL_EVENT_FINGER_DOWN||(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.which!=SDL_TOUCH_MOUSEID&&e.button.button==SDL_BUTTON_LEFT)){
+            Pos p=e.type==SDL_EVENT_FINGER_DOWN?Pos{e.tfinger.x*a.pixels.x,e.tfinger.y*a.pixels.y}:Pos{e.button.x*a.factor.x,e.button.y*a.factor.y};
+            if(a.crafting){
+                auto q=(p-a.ui.center)*(1.f/c.ui.scale);
+                if(std::abs(q.x)<=146 && std::abs(q.y-135)<=20)a.crafting=false;
+                for(int i=0;i<3;++i)if(std::abs(q.y-(-54+62*i))<=26){
+                    if(q.x>=-158&&q.x<=58&&a.survival.enabled)a.survival.craft(i);
+                    if(q.x>=64&&q.x<=158&&(!a.survival.enabled||a.survival.stock[6+i])){
+                        c.selected=6+i;a.crafting=false;
+                    }
+                }
+                resetInput(a);return;
+            }
+            auto q=(p-a.ui.tab)*(1.f/c.ui.scale);
+            if(!a.grabbed&&q.x>=0&&q.x<=96){
+                if(q.y>=46&&q.y<=86){a.crafting=true;resetInput(a);return;}
+                if(q.y>=92&&q.y<=132){use();return;}
+            }
+        }
+        if(a.crafting && e.type!=SDL_EVENT_WINDOW_RESIZED && e.type!=SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.type!=SDL_EVENT_WINDOW_SAFE_AREA_CHANGED)return;
+    }
     if(e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key==SDLK_ESCAPE && !a.ui.open) {
         if(!a.started && !a.infinite.active) return;
         a.menu=!a.menu; if(a.menu) saveWorld(a); resetInput(a); return;
@@ -394,7 +429,7 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
     }
     if (!app.renderer.init(app.world,!(app.test || app.capture || app.demo))) return SDL_APP_FAILURE;
     if (!app.hud.init() || !app.avatars.init()) return SDL_APP_FAILURE;
-    SDL_Log("Veyrath 6.2.1 | %s | Espaço pula, F5 muda a câmera",SDL_GetCurrentVideoDriver());
+    SDL_Log("Veyrath 6.4 | %s | Espaço pula, F5 muda a câmera",SDL_GetCurrentVideoDriver());
     if (app.fromCLI) {
         join(app);
         if (!app.net) {SDL_Log("Use um IPv4 válido e porta de 1 a 65535");return SDL_APP_FAILURE;}
@@ -449,7 +484,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
         axis(SDL_SCANCODE_D,SDL_SCANCODE_A),0,axis(SDL_SCANCODE_W,SDL_SCANCODE_S)};
     const bool jump=std::exchange(a.input.jumpPressed,false) && !a.ui.open && !a.menu;
     if (std::exchange(a.input.changeView,false) && !a.ui.open) a.thirdPerson=!a.thirdPerson;
-    if (a.ui.open || a.menu) movement={};
+    if (a.ui.open || a.menu || a.crafting) movement={};
     else {
         applyLook(a);
         a.camera.turn(dt*1.7f*axis(SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT),
@@ -458,10 +493,10 @@ SDL_AppResult SDL_AppIterate(void* state) {
     if (a.net && a.net->ready() &&
         ((jump && !a.net->jump()) || !a.net->drive(a.camera,movement,dt))) leave(a,true);
     const bool online=a.ui.state==LinkUI::Online;
-    if (!online && !a.menu && !a.ui.open && !a.test && !a.capture) {
+    if (!online && !a.crafting && !a.menu && !a.ui.open && !a.test && !a.capture) {
+        a.survival.tick(float(std::min(elapsedSeconds,1.0)),movement.dot(movement)>.01f);
         if(a.survival.enabled) {
-            a.survival.tick(dt,movement.dot(movement)>.01f);
-            if(a.survival.health<=0) {a.survival=voxel::Survival{};a.camera=Camera{}; if(a.infinite.active){a.camera.eye={72.5f,float(std::max(7,a.infinite.height(a.infinite.ox+72,a.infinite.oz+72))+1)+voxel::Player::Eye,72.5f};} a.player={};}
+            if(a.survival.health<=0) {auto keepTime=a.survival.clock;a.survival=voxel::Survival{};a.survival.clock=keepTime;a.camera=Camera{}; if(a.infinite.active){a.camera.eye={72.5f,float(std::max(7,a.infinite.height(a.infinite.ox+72,a.infinite.oz+72))+1)+voxel::Player::Eye,72.5f};} a.player={};}
             if(a.survival.energy<10) movement=movement*.45f;
         }
         a.physics.advance(a.world,elapsedSeconds);
@@ -472,6 +507,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
             else a.world.invalidate();
             a.physics.init(a.world,true);
         }
+        voxel::updatePower(a.world);
         if(SDL_GetTicks()-a.lastSave>15000){saveWorld(a);a.lastSave=SDL_GetTicks();}
     }
     auto& world=online ? a.net->state : a.world;
@@ -488,14 +524,10 @@ SDL_AppResult SDL_AppIterate(void* state) {
     const auto* client=online?a.net.get():nullptr;
     a.avatars.update(client,a.camera,dt);
     auto render=[&](bool cull) {
-        if(!online && a.survival.enabled && !a.test && !a.capture) {
-            float light=.55f+.45f*std::cos(a.survival.clock*6.2831853f/600.f);
-            glClearColor(.65f*light,.84f*light,.94f*light,1.f);
-        } else glClearColor(.65f,.84f,.94f,1.f);
-        auto frame=a.renderer.draw(matrix,cull,focus,true);
+        auto frame=a.renderer.draw(matrix,cull,focus,true,online?0.f:a.survival.clock);
         a.avatars.draw(world,client,a.camera,view.showBody,matrix,float(w)/h);
         a.renderer.finishDepth();
-        a.hud.draw(w,h,a.input,a.touch,bool(hit),a.ui,online?nullptr:&a.survival,a.menu,a.started);
+        a.hud.draw(w,h,a.input,a.touch,bool(hit),a.ui,online?nullptr:&a.survival,a.menu,a.started,a.crafting);
         return frame;
     };
     const auto frame=render(a.cull);
@@ -533,7 +565,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
     }
     if (now-a.lastTitle>500000000) {
         char title[160];
-        SDL_snprintf(title,sizeof title,"Veyrath 6.2.1 | Solo | F5 câmera | F3 culling %s | %d/%d draws | %d quads | fila de água %zu",
+        SDL_snprintf(title,sizeof title,"Veyrath 6.4 | Solo | F5 câmera | F3 culling %s | %d/%d draws | %d quads | fila de água %zu",
                      a.cull ? "ON" : "OFF",frame.draws,frame.drawable,frame.quads,a.physics.pendingWater());
         if (online) SDL_snprintf(title,sizeof title,"Veyrath | P%d | %d/8 online | %u ms | mapa %u | %d draws",
             a.ui.me+1,a.ui.count,a.ui.ping,a.net->version(),frame.draws);
