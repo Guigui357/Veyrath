@@ -264,7 +264,7 @@ public:
         }
         box(center,2,2,1,white);
     }
-    void draw(int w,int h,const Controls& c,bool touch,bool hit,const LinkUI& ui,const Survival* survival=nullptr) {
+    void draw(int w,int h,const Controls& c,bool touch,bool hit,const LinkUI& ui,const Survival* survival=nullptr, bool menu=false, bool started=false) {
         vertices.clear();
         s=c.ui.scale;
         if (!ui.open) gameplay(w,h,c,touch,hit);
@@ -284,6 +284,15 @@ public:
             }
         }
         connection(w,h,ui);
+        if (!menu && !ui.open) { box({w*.5f, h*.10f},110,32,7,ink); text({w*.5f,h*.10f},"MENU",1.5f,white); }
+        if(menu) {
+            vertices.clear();
+            s=std::min(w/440.f,h/300.f);
+            box({w*.5f,h*.5f},w/s+2,h/s+2,0,{9,24,34,248});
+            text({w*.5f,h*.14f},"VEYRATH",3,gold);
+            const char* labels[]={started?"NOVO SURVIVAL (APAGA)":"NOVO SURVIVAL",started?"NOVO CRIATIVO (APAGA)":"NOVO CRIATIVO",started?"CONTINUAR":"VALE ORIGINAL","MULTIPLAYER"};
+            for(int i=0;i<4;++i){Pos p{w*.5f,h*(.34f+i*.15f)};box(p,280,36,8,shade);box(p,280,36,8,rim,1);text(p,labels[i],2,white);}
+        }
         glUseProgram(program);
         glUniform2f(viewport,float(w),float(h));
         glBindVertexArray(vao);

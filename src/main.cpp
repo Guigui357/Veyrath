@@ -7,8 +7,11 @@
 #include "hud.hpp"
 #include "physics.hpp"
 #include <atomic>
+#include <random>
+#include "procedural.hpp"
 #include "avatars.hpp"
 #include "survival.hpp"
+#include "infinite.hpp"
 using voxel::LinkUI;
 
 struct App {
@@ -30,6 +33,11 @@ struct App {
     voxel::Renderer renderer;
     voxel::Physics physics;
     bool demo=false;
+    bool backgroundSaved=false;
+    voxel::Infinite infinite;
+    std::string savePath;
+    Uint64 lastSave=0;
+    bool menu=true, started=false;
     Uint64 lastTitle{};
     voxel::Controls input;
     voxel::Hud hud;
@@ -62,8 +70,10 @@ static void leave(App& a,bool failed=false) {
     resetInput(a);
 }
 
+static void saveWorld(App& a);
 static void join(App& a) {
     if (a.net) return;
+    saveWorld(a);
     ENetAddress address{};
     a.ui.open=true;
     resetInput(a);
@@ -155,7 +165,7 @@ static void layout(App& a) {
 }
 
 static void mouseCapture(App& a) {
-    bool want=!a.touch && !a.ui.open && !a.test && !a.capture && !a.paused &&
+    bool want=!a.menu && !a.touch && !a.ui.open && !a.test && !a.capture && !a.paused &&
         (SDL_GetWindowFlags(a.window)&SDL_WINDOW_INPUT_FOCUS);
     if(want!=a.grabbed) {
         if(SDL_SetWindowRelativeMouseMode(a.window,want)) a.grabbed=want;
@@ -180,10 +190,40 @@ static void perform(App& a, voxel::Action action) {
     }
 }
 
+static void saveWorld(App& a) {
+    if(a.infinite.active && !a.net && !a.infinite.save(a.savePath,a.world,a.camera,a.survival,a.input.selected,a.thirdPerson)) SDL_Log("Falha ao salvar mundo");
+}
+static void newWorld(App& a,bool survival) {
+    leave(a); a.world=voxel::World{{9,2,9}};
+    std::random_device rd; auto seed=std::uint32_t(rd()) ^ std::uint32_t(SDL_GetTicksNS());
+    a.infinite=voxel::Infinite{}; a.infinite.active=true; a.infinite.seed=seed; a.infinite.fill(a.world);
+    a.camera=Camera{}; a.camera.eye={72.5f,float(std::max(7,a.infinite.height(72,72))+1)+voxel::Player::Eye,72.5f}; a.camera.pitch=0; a.player={}; a.player.recover(a.world,a.camera); a.physics.init(a.world);
+    a.survival={}; a.survival.enabled=survival; a.input.selected=0;
+    a.started=true; a.menu=false; resetInput(a); a.last=SDL_GetTicksNS(); saveWorld(a);
+    SDL_Log("Seed: %u",seed);
+}
 static void events(App& a,const SDL_Event& e) {
     using namespace voxel;
     auto& c=a.input;
     constexpr Pointer mouse{0,0};
+    if(e.type==SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key==SDLK_ESCAPE && !a.ui.open) {
+        if(!a.started && !a.infinite.active) return;
+        a.menu=!a.menu; if(a.menu) saveWorld(a); resetInput(a); return;
+    }
+    if(e.type==SDL_EVENT_FINGER_DOWN || (e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.which!=SDL_TOUCH_MOUSEID && e.button.button==SDL_BUTTON_LEFT)) {
+        Pos p=e.type==SDL_EVENT_FINGER_DOWN?Pos{e.tfinger.x*a.pixels.x,e.tfinger.y*a.pixels.y}:Pos{e.button.x*a.factor.x,e.button.y*a.factor.y};
+        if(a.menu) {
+            float scale=std::min(a.pixels.x/440.f,a.pixels.y/300.f);
+            if(std::abs(p.x-a.pixels.x*.5f)<=140*scale) for(int i=0;i<4;++i) if(std::abs(p.y-a.pixels.y*(.34f+i*.15f))<=18*scale){
+                if(i<2) newWorld(a,i==0);
+                else {a.menu=false; if(i==3) a.ui.open=true; resetInput(a); }
+                break;
+            }
+            return;
+        }
+        if(!a.ui.open && !a.grabbed && std::abs(p.x-a.pixels.x*.5f)<=55*c.ui.scale && std::abs(p.y-a.pixels.y*.10f)<=16*c.ui.scale){a.menu=true;saveWorld(a);resetInput(a);return;}
+    }
+    if(a.menu && e.type!=SDL_EVENT_WINDOW_RESIZED && e.type!=SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED && e.type!=SDL_EVENT_WINDOW_SAFE_AREA_CHANGED) return;
     if (e.type!=SDL_EVENT_WINDOW_RESIZED && e.type!=SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED &&
         e.type!=SDL_EVENT_WINDOW_SAFE_AREA_CHANGED && e.type!=SDL_EVENT_WINDOW_FOCUS_LOST &&
         e.type!=SDL_EVENT_WINDOW_MINIMIZED && networkEvent(a,e)) return;
@@ -208,7 +248,7 @@ static void events(App& a,const SDL_Event& e) {
         if (e.key.key==SDLK_F3) a.cull=!a.cull;
         if (e.key.key==SDLK_R) {resetInput(a);
             if (a.net) {a.camera.yaw=a.net->spawn.yaw; a.camera.pitch=a.net->spawn.pitch;}
-            else {a.camera=Camera{};a.player={};a.player.recover(a.world,a.camera);}}
+            else {a.camera=Camera{}; if(a.infinite.active){a.camera.eye={72.5f,float(std::max(7,a.infinite.height(a.infinite.ox+72,a.infinite.oz+72))+1)+voxel::Player::Eye,72.5f};} a.player={};a.player.recover(a.world,a.camera);}}
         if (e.key.key==SDLK_X) perform(a,Action::Shatter);
         if (e.key.key==SDLK_F) perform(a,Action::Break);
         if (e.key.key==SDLK_G) perform(a,Action::Place);
@@ -332,11 +372,14 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
 #ifndef SDL_PLATFORM_IOS
     app.limit = !SDL_GL_SetSwapInterval(1);
 #endif  // No iOS a SDL já chama SDL_AppIterate pelo CADisplayLink.
+    app.menu=!(app.test || app.capture || app.demo || app.fromCLI || app.ui.open);
     voxel::generate(app.world);
     if(!app.player.recover(app.world,app.camera)) {
         SDL_Log("Não há espaço para nascer no cais.");
         return SDL_APP_FAILURE;
     }
+    if(char* pref=SDL_GetPrefPath("Veyrath","Veyrath")){app.savePath=std::string(pref)+"world62.save";SDL_free(pref);}
+    if(app.menu && app.infinite.load(app.savePath,app.world,app.camera,app.survival,app.input.selected,app.thirdPerson)){app.started=true;app.player.recover(app.world,app.camera);}
     app.physics.init(app.world);
     if (app.demo) {
         app.survival.enabled=false;
@@ -361,8 +404,7 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
 
 SDL_AppResult SDL_AppEvent(void* state, SDL_Event* e) {
     auto& app = *static_cast<App*>(state);
-    if (e->type == SDL_EVENT_QUIT || e->type == SDL_EVENT_TERMINATING ||
-        (e->type == SDL_EVENT_KEY_DOWN && e->key.key == SDLK_ESCAPE && !app.ui.open && !e->key.repeat))
+    if (e->type == SDL_EVENT_QUIT || e->type == SDL_EVENT_TERMINATING)
         return SDL_APP_SUCCESS;
     // Os eventos de ciclo de vida podem chegar em outra thread.
     if (e->type==SDL_EVENT_WILL_ENTER_BACKGROUND) {
@@ -376,11 +418,13 @@ SDL_AppResult SDL_AppEvent(void* state, SDL_Event* e) {
 
 SDL_AppResult SDL_AppIterate(void* state) {
     auto& a = *static_cast<App*>(state);
+    if(a.paused && !a.backgroundSaved) {saveWorld(a); a.backgroundSaved=true;}
     if (a.paused || (SDL_GetWindowFlags(a.window) & SDL_WINDOW_MINIMIZED)) {
         SDL_Delay(32);
         return SDL_APP_CONTINUE;
     }
-    if (a.reset.exchange(false)) { layout(a); a.last=SDL_GetTicksNS(); }
+    a.backgroundSaved=false;
+    if (a.reset.exchange(false)) { saveWorld(a); layout(a); a.last=SDL_GetTicksNS(); }
     const Uint64 now = SDL_GetTicksNS();
     const double elapsedSeconds=(now-a.last)*1e-9;
     const float dt = std::min(.05f, float(elapsedSeconds));
@@ -401,9 +445,9 @@ SDL_AppResult SDL_AppIterate(void* state) {
     mouseCapture(a);
     auto movement=a.input.movement()+Vec3{
         axis(SDL_SCANCODE_D,SDL_SCANCODE_A),0,axis(SDL_SCANCODE_W,SDL_SCANCODE_S)};
-    const bool jump=std::exchange(a.input.jumpPressed,false) && !a.ui.open;
+    const bool jump=std::exchange(a.input.jumpPressed,false) && !a.ui.open && !a.menu;
     if (std::exchange(a.input.changeView,false) && !a.ui.open) a.thirdPerson=!a.thirdPerson;
-    if (a.ui.open) movement={};
+    if (a.ui.open || a.menu) movement={};
     else {
         applyLook(a);
         a.camera.turn(dt*1.7f*axis(SDL_SCANCODE_RIGHT,SDL_SCANCODE_LEFT),
@@ -412,14 +456,16 @@ SDL_AppResult SDL_AppIterate(void* state) {
     if (a.net && a.net->ready() &&
         ((jump && !a.net->jump()) || !a.net->drive(a.camera,movement,dt))) leave(a,true);
     const bool online=a.ui.state==LinkUI::Online;
-    if (!online && !a.ui.open && !a.test && !a.capture) {
+    if (!online && !a.menu && !a.ui.open && !a.test && !a.capture) {
         if(a.survival.enabled) {
             a.survival.tick(dt,movement.dot(movement)>.01f);
-            if(a.survival.health<=0) {a.survival=voxel::Survival{};a.camera=Camera{};a.player={};}
+            if(a.survival.health<=0) {a.survival=voxel::Survival{};a.camera=Camera{}; if(a.infinite.active){a.camera.eye={72.5f,float(std::max(7,a.infinite.height(a.infinite.ox+72,a.infinite.oz+72))+1)+voxel::Player::Eye,72.5f};} a.player={};}
             if(a.survival.energy<10) movement=movement*.45f;
         }
         a.physics.advance(a.world,elapsedSeconds);
         a.player.advance(a.world,a.camera,movement,jump,elapsedSeconds);
+        if(a.infinite.shift(a.world,a.camera)) {a.physics.init(a.world);saveWorld(a);}
+        if(SDL_GetTicks()-a.lastSave>15000){saveWorld(a);a.lastSave=SDL_GetTicks();}
     }
     auto& world=online ? a.net->state : a.world;
     const auto hit=voxel::raycast(world,a.camera.eye,a.camera.front());
@@ -438,7 +484,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
         auto frame=a.renderer.draw(matrix,cull,focus,true);
         a.avatars.draw(world,client,a.camera,view.showBody,matrix,float(w)/h);
         a.renderer.finishDepth();
-        a.hud.draw(w,h,a.input,a.touch,bool(hit),a.ui,online?nullptr:&a.survival);
+        a.hud.draw(w,h,a.input,a.touch,bool(hit),a.ui,online?nullptr:&a.survival,a.menu,a.started);
         return frame;
     };
     const auto frame=render(a.cull);
@@ -495,6 +541,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
 void SDL_AppQuit(void* state, SDL_AppResult) {
     auto* a = static_cast<App*>(state);
     if (!a) return;
+    saveWorld(*a);
     if (a->context) {
         if (!a->paused && SDL_GL_GetCurrentContext() == a->context) {
             a->avatars.release();
