@@ -1,51 +1,66 @@
-
 name: Veyrath Android APK
-
 on:
   workflow_dispatch:
   push:
     paths-ignore:
       - '**.md'
-
 jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Install Android toolchain
+      - name: Test terrain streaming and saves
         run: |
-          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;28.2.13676358" \
-            "cmake;3.22.1"
-
+          g++ -std=c++20 -O2 -Isrc tests/streaming.cpp -o /tmp/veyrath-streaming
+          /tmp/veyrath-streaming
+      - name: Install Android toolchain
+        run: $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
       - name: Generate SDL Android project
         run: cmake -P cmake/Android.cmake
-
+      - name: Fixar modo horizontal no Android e na SDL
+        run: |
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          manifest = Path("build/android/app/src/main/AndroidManifest.xml")
+          ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", ns)
+          doc = ET.parse(manifest)
+          name = "{"+ns+"}name"
+          key = "{"+ns+"}screenOrientation"
+          activities = [a for a in doc.findall("./application/activity")
+                        if a.get(name, "").split(".")[-1] == "SDLActivity"]
+          if len(activities) != 1:
+              raise SystemExit("Esperava uma SDLActivity no projeto Android")
+          activities[0].set(key,"sensorLandscape")
+          doc.write(manifest, encoding="utf-8", xml_declaration=True)
+          source = Path("src/main.cpp")
+          cpp = source.read_text()
+          marker = "    if (!SDL_Init(SDL_INIT_VIDEO)) {"
+          hint = '    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");'
+          if hint not in cpp:
+              if cpp.count(marker) != 1:
+                  raise SystemExit("Inicializacao SDL nao encontrada")
+              cpp = cpp.replace(marker, "#if defined(SDL_PLATFORM_ANDROID)\n"+hint+"\n#endif\n"+marker)
+              source.write_text(cpp)
+          assert cpp.index(hint) < cpp.index(marker)
+          print("SDLActivity configurada para sensorLandscape")
+          PYTHON
       - name: Build APK
         working-directory: build/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=2 assembleDebug
-
       - name: Verify and collect APK
         run: |
           mkdir -p dist
-          cp build/android/app/build/outputs/apk/debug/app-debug.apk dist/Veyrath-6.0-Mobile.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Veyrath-6.0-Mobile.apk
-
+          cp build/android/app/build/outputs/apk/debug/app-debug.apk dist/Veyrath-6.2.1-Horizontal.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Veyrath-6.2.1-Horizontal.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Veyrath-Android
