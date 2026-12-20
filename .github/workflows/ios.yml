@@ -53,7 +53,7 @@ jobs:
           test -n "$app"
           mkdir -p Payload
           ditto "$app" Payload/Veyrath.app
-          xcrun lipo -verify_arch arm64 Payload/Veyrath.app/Veyrath
+          xcrun lipo Payload/Veyrath.app/Veyrath -verify_arch arm64
           plutil -lint Payload/Veyrath.app/Info.plist
           echo 'FLAVOR=unsigned' >> "$GITHUB_ENV"
       - name: Assinar para desenvolvimento
