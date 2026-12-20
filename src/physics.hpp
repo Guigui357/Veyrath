@@ -13,6 +13,7 @@ class Physics {
     std::deque<Id> active;
     std::vector<Id> seeds, stack, visited, grounded, falling;
     unsigned phase{};
+    int scanChunk=0;
     double accumulator{};
 
     // A ordenação destes índices sobe de Y=0 até o teto.
@@ -123,20 +124,25 @@ public:
     static constexpr unsigned Budget=2048;
     struct Stats { unsigned ticks{},fallen{},waterVisits{}; } stats;
 
-    void init(World& w) {
+    void scan(World& w,int budget) {
+        int stop=std::min(w.size(),scanChunk+budget);
+        for(;scanChunk<stop;++scanChunk){
+            auto o=w.origin(scanChunk);const auto& cells=w.chunk(scanChunk).cells;
+            for(int j=0;j<int(cells.size());++j){
+                Block b=cells[j];if(b==Block::Air)continue;
+                Point p{o[0]+j%N,o[1]+j/(N*N),o[2]+j/N%N};
+                if(level(b))wake(w,p);
+                if(solid(b)&&p[1]&&!solid(j>=N*N?cells[j-N*N]:w.get({p[0],p[1]-1,p[2]})))seeds.push_back(id(p));
+            }
+        }
+    }
+    void init(World& w,bool progressive=false) {
         *this=Physics{};
         size=w.extent();
         const auto count=size[0]*size[1]*size[2];
         for (auto* bits:{&queued,&seen,&anchored,&unsupported}) bits->resize(count);
         w.tracking=true; w.edits.clear();
-        // Só a inicialização percorre o volume inteiro.
-        for (int y=0;y<size[1];++y) for (int z=0;z<size[2];++z)
-            for (int x=0;x<size[0];++x) {
-                Point p{x,y,z};
-                Block b=w.get(p);
-                if (level(b)) wake(w,p);
-                if (solid(b) && y && !solid(w.get({x,y-1,z}))) seeds.push_back(id(p));
-            }
+        if(!progressive)scan(w,w.size());
     }
     void tick(World& w) {
         ++stats.ticks;
@@ -152,6 +158,7 @@ public:
         phase=(phase+1)%4;
     }
     void advance(World& w,double seconds) {
+        if(scanChunk<w.size()){scan(w,8);return;}
         accumulator+=std::clamp(seconds,0.0,Step*3);
         while (accumulator+1.e-10>=Step) {
             tick(w);

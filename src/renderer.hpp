@@ -92,7 +92,7 @@ private:
     }
 
 public:
-    bool init(World& world) {
+    bool init(World& world,bool progressive=false) {
         program=glCreateProgram();
         if (!attach(program,GL_VERTEX_SHADER,R"(#version 300 es
             layout(location=0) in vec4 posTile;
@@ -168,7 +168,7 @@ public:
         depth=fbo ? GL_DEPTH_ATTACHMENT : GL_DEPTH;
         glGenBuffers(1,&ebo);
         chunks.resize(world.size());
-        sync(world);
+        if(!progressive)sync(world);
         int faces=0,quads=0;
         for (const auto& g:chunks) { faces+=g.faces; quads+=g.quads; }
         SDL_Log("Chunks %d | faces expostas %d | quads %d | VBO %zu B | EBO %d B",
@@ -178,15 +178,30 @@ public:
         return !err && vp>=0 && base>=0;
     }
 
-    void sync(World& world) {
+    void discardMeshes() {
+        for(auto& g:chunks){glDeleteVertexArrays(1,&g.vao);glDeleteBuffers(1,&g.vbo);g={};}
+    }
+    void shiftWindow(const World& world,int dx,int dz) {
+        auto previous=std::move(chunks);
+        chunks.resize(world.size());
+        for(int i=0;i<world.size();++i){
+            int old=world.previousChunk(i,dx,dz);
+            if(old>=0){chunks[i]=previous[old];previous[old]={};}
+            chunks[i].origin=world.origin(i);
+        }
+        for(auto& g:previous){glDeleteVertexArrays(1,&g.vao);glDeleteBuffers(1,&g.vbo);}
+    }
+    void sync(World& world, int budget=-1,Point center={}) {
         int required=0;
-        world.updateDirty([&](int i) {
+        auto rebuild=[&](int i) {
             greedy(world,i,scratch);
             auto& g=chunks[i];
             g.origin=world.origin(i);
             upload(g,scratch);
             required=std::max(required,g.quads);
-        });
+        };
+        if(budget<0)world.updateDirty(rebuild);
+        else world.updateDirtyNear(rebuild,center,budget);
         ensureIndices(required);
     }
 

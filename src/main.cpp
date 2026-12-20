@@ -34,6 +34,7 @@ struct App {
     voxel::Physics physics;
     bool demo=false;
     bool backgroundSaved=false;
+    voxel::World* renderedWorld=nullptr;
     voxel::Infinite infinite;
     std::string savePath;
     Uint64 lastSave=0;
@@ -64,6 +65,7 @@ static void leave(App& a,bool failed=false) {
         a.camera=a.solo;
         a.world.invalidate();
     }
+    if(a.net && a.renderedWorld==&a.net->state)a.renderedWorld=nullptr;
     a.net.reset();
     a.ui.state=failed ? LinkUI::Failed : LinkUI::Solo;
     a.ui.open=failed; a.ui.denied=false;
@@ -194,10 +196,10 @@ static void saveWorld(App& a) {
     if(a.infinite.active && !a.net && !a.infinite.save(a.savePath,a.world,a.camera,a.survival,a.input.selected,a.thirdPerson)) SDL_Log("Falha ao salvar mundo");
 }
 static void newWorld(App& a,bool survival) {
-    leave(a); a.world=voxel::World{{9,2,9}};
+    leave(a); a.world=voxel::World{{9,2,9}}; a.renderer.discardMeshes(); a.renderedWorld=nullptr;
     std::random_device rd; auto seed=std::uint32_t(rd()) ^ std::uint32_t(SDL_GetTicksNS());
     a.infinite=voxel::Infinite{}; a.infinite.active=true; a.infinite.seed=seed; a.infinite.fill(a.world);
-    a.camera=Camera{}; a.camera.eye={72.5f,float(std::max(7,a.infinite.height(72,72))+1)+voxel::Player::Eye,72.5f}; a.camera.pitch=0; a.player={}; a.player.recover(a.world,a.camera); a.physics.init(a.world);
+    a.camera=Camera{}; a.camera.eye={72.5f,float(std::max(7,a.infinite.height(72,72))+1)+voxel::Player::Eye,72.5f}; a.camera.pitch=0; a.player={}; a.player.recover(a.world,a.camera); a.physics.init(a.world,true);
     a.survival={}; a.survival.enabled=survival; a.input.selected=0;
     a.started=true; a.menu=false; resetInput(a); a.last=SDL_GetTicksNS(); saveWorld(a);
     SDL_Log("Seed: %u",seed);
@@ -380,7 +382,7 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
     }
     if(char* pref=SDL_GetPrefPath("Veyrath","Veyrath")){app.savePath=std::string(pref)+"world62.save";SDL_free(pref);}
     if(app.menu && app.infinite.load(app.savePath,app.world,app.camera,app.survival,app.input.selected,app.thirdPerson)){app.started=true;app.player.recover(app.world,app.camera);}
-    app.physics.init(app.world);
+    app.physics.init(app.world,!(app.demo || app.test || app.capture));
     if (app.demo) {
         app.survival.enabled=false;
         voxel::edit(app.world,app.camera,voxel::Action::Break,voxel::Block::Air);
@@ -390,9 +392,9 @@ SDL_AppResult SDL_AppInit(void** state, int argc, char** argv) {
         voxel::edit(app.world,side,voxel::Action::Break,voxel::Block::Air);
         if (app.capture || app.test) for (int i=0;i<6;++i) app.physics.tick(app.world);
     }
-    if (!app.renderer.init(app.world)) return SDL_APP_FAILURE;
+    if (!app.renderer.init(app.world,!(app.test || app.capture || app.demo))) return SDL_APP_FAILURE;
     if (!app.hud.init() || !app.avatars.init()) return SDL_APP_FAILURE;
-    SDL_Log("Veyrath 6.0 | %s | Espaço pula, F5 muda a câmera",SDL_GetCurrentVideoDriver());
+    SDL_Log("Veyrath 6.2.1 | %s | Espaço pula, F5 muda a câmera",SDL_GetCurrentVideoDriver());
     if (app.fromCLI) {
         join(app);
         if (!app.net) {SDL_Log("Use um IPv4 válido e porta de 1 a 65535");return SDL_APP_FAILURE;}
@@ -464,14 +466,23 @@ SDL_AppResult SDL_AppIterate(void* state) {
         }
         a.physics.advance(a.world,elapsedSeconds);
         a.player.advance(a.world,a.camera,movement,jump,elapsedSeconds);
-        if(a.infinite.shift(a.world,a.camera)) {a.physics.init(a.world);saveWorld(a);}
+        const int ox=a.infinite.ox,oz=a.infinite.oz;
+        if(a.infinite.shift(a.world,a.camera)) {
+            if(a.renderedWorld==&a.world)a.renderer.shiftWindow(a.world,a.infinite.ox-ox,a.infinite.oz-oz);
+            else a.world.invalidate();
+            a.physics.init(a.world,true);
+        }
         if(SDL_GetTicks()-a.lastSave>15000){saveWorld(a);a.lastSave=SDL_GetTicks();}
     }
     auto& world=online ? a.net->state : a.world;
     const auto hit=voxel::raycast(world,a.camera.eye,a.camera.front());
     const auto focus=hit ? hit->cell : voxel::Point{-2,-2,-2};
     glViewport(0,0,w,h);
-    a.renderer.sync(world);
+    if(a.renderedWorld!=&world){
+        a.renderer.discardMeshes();world.invalidate();a.renderedWorld=&world;
+    }
+    const bool realtime=!(a.test||a.capture);
+    a.renderer.sync(world,realtime?4:-1,voxel::cellAt(a.camera.eye));
     const auto view=voxel::cameraView(world,a.camera,a.thirdPerson,hit?hit->distance:voxel::Reach);
     const auto matrix=view.camera.matrix(float(w)/h);
     const auto* client=online?a.net.get():nullptr;
@@ -522,7 +533,7 @@ SDL_AppResult SDL_AppIterate(void* state) {
     }
     if (now-a.lastTitle>500000000) {
         char title[160];
-        SDL_snprintf(title,sizeof title,"Veyrath 6.0 | Solo | F5 câmera | F3 culling %s | %d/%d draws | %d quads | fila de água %zu",
+        SDL_snprintf(title,sizeof title,"Veyrath 6.2.1 | Solo | F5 câmera | F3 culling %s | %d/%d draws | %d quads | fila de água %zu",
                      a.cull ? "ON" : "OFF",frame.draws,frame.drawable,frame.quads,a.physics.pendingWater());
         if (online) SDL_snprintf(title,sizeof title,"Veyrath | P%d | %d/8 online | %u ms | mapa %u | %d draws",
             a.ui.me+1,a.ui.count,a.ui.ping,a.net->version(),frame.draws);

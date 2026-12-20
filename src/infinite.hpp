@@ -16,33 +16,70 @@ struct Infinite {
         return std::clamp(int(12+4*std::sin(x*.075+a)+3*std::cos(z*.09+b)+3*std::sin((double(x)+z)*.045+a+b)),5,24);
     }
     uint32_t hash(int x,int z) const { uint32_t h=uint32_t(x)*0x9e3779b9u ^ uint32_t(z)*0x85ebca6bu ^ seed; h^=h>>16;h*=0x7feb352du;return h^(h>>15); }
-    void fill(World& w) {
+    // Same terrain and tree rules as 6.2, restricted to the requested chunk.
+    Chunk generateChunk(Point o) const {
         using enum Block;
+        Chunk chunk;
+        for(int z=0;z<N;++z) for(int x=0;x<N;++x){
+            int gx=ox+o[0]+x,gz=oz+o[2]+z,h=height(gx,gz);
+            int tx=gx, tz=gz;
+            auto nearest=[](int v){int r=(v%6+6)%6;return r<=3?v-r:v+6-r;};
+            tx=nearest(gx);tz=nearest(gz);
+            int th=height(tx,tz);auto r=hash(tx,tz);
+            bool tree=std::abs(gx-tx)<=1 && std::abs(gz-tz)<=1 && r%100>=60 && th>7 && th<20;
+            for(int y=0;y<N;++y){
+                int gy=o[1]+y;Block b=gy<=h?(gy==h?(h<=7?Sand:h>=20?Snow:Grass):gy<h-3?Rock:Soil):gy<=7?Water:Air;
+                if(tree){
+                    int dy=gy-th;bool center=tx==gx&&tz==gz;
+                    if(center && dy>=1&&dy<=4)b=Bark;
+                    if(dy>=3&&dy<=5&&(dy==5||!center))b=r%4?Pine:Honey;
+                }
+                chunk.at({x,y,z})=b;
+            }
+        }
+        return chunk;
+    }
+    void applyChanges(World& w,int dx=0,int dz=0,bool onlyNew=false) const {
+        for(auto it=changes.lower_bound({ox,-2147483647,-2147483647});it!=changes.end() && it->first[0]<ox+144;++it){
+            auto p=it->first;p[0]-=ox;p[2]-=oz;
+            if(!w.valid(p))continue;
+            if(onlyNew && w.valid({p[0]+dx,p[1],p[2]+dz}))continue;
+            w.set(p,it->second);
+        }
+    }
+    void fill(World& w) {
         baseline=World{{9,2,9}};
-        for(int z=0;z<144;++z) for(int x=0;x<144;++x){
-            int h=height(x+ox,z+oz);
-            for(int y=0;y<=h;++y) baseline.set({x,y,z},y==h?(h<=7?Sand:h>=20?Snow:Grass):y<h-3?Rock:Soil);
-            for(int y=h+1;y<=7;++y) baseline.set({x,y,z},Water);
-        }
-        for(int z=-1;z<=144;++z) for(int x=-1;x<=144;++x){
-            int gx=x+ox,gz=z+oz; if(gx%6||gz%6) continue;
-            auto r=hash(gx,gz); int h=height(gx,gz); if(r%100<60||h<=7||h>=20) continue;
-            for(int y=1;y<=4;++y) baseline.set({x,h+y,z},Bark);
-            for(int y=3;y<=5;++y) for(int dx=-1;dx<=1;++dx) for(int dz=-1;dz<=1;++dz) if(y==5||dx||dz) baseline.set({x+dx,h+y,z+dz},r%4?Pine:Honey);
-        }
-        w=baseline;
-        for(auto& [p,b]:changes) w.set({p[0]-ox,p[1],p[2]-oz},b);
-        w.invalidate();
+        for(int i=0;i<baseline.size();++i)baseline.replaceChunk(i,generateChunk(baseline.origin(i)),true);
+        w=baseline;applyChanges(w);w.invalidate();
     }
     void collect(const World& w) {
+        // Remove old records for the active window once, not one tree lookup per voxel.
+        for(auto it=changes.lower_bound({ox,-2147483647,-2147483647});it!=changes.end() && it->first[0]<ox+144;){
+            if(it->first[2]>=oz&&it->first[2]<oz+144)it=changes.erase(it);else ++it;
+        }
         for(int i=0;i<w.size();++i){auto o=w.origin(i);auto& a=w.chunk(i).cells;auto& b=baseline.chunk(i).cells;
-            for(int j=0;j<int(a.size());++j){Point p{o[0]+j%16+ox,o[1]+j/256,o[2]+j/16%16+oz};if(a[j]!=b[j]) changes[p]=a[j];else changes.erase(p);}
+            if(a==b)continue;
+            for(int j=0;j<int(a.size());++j)if(a[j]!=b[j]){
+                Point p{o[0]+j%16+ox,o[1]+j/256,o[2]+j/16%16+oz};changes[p]=a[j];
+            }
         }
     }
     bool shift(World& w,Camera& c){
-        int dx=c.eye.x<40?-48:c.eye.x>104?48:0,dz=c.eye.z<40?-48:c.eye.z>104?48:0;
+        int dx=c.eye.x<40?-16:c.eye.x>104?16:0,dz=c.eye.z<40?-16:c.eye.z>104?16:0;
         if(!active||(!dx&&!dz)||std::abs(double(ox)+dx)>999999000||std::abs(double(oz)+dz)>999999000)return false;
-        collect(w);ox+=dx;oz+=dz;c.eye.x-=dx;c.eye.z-=dz;fill(w);return true;
+        collect(w);ox+=dx;oz+=dz;c.eye.x-=dx;c.eye.z-=dz;
+        World next{{9,2,9}}, nextBase{{9,2,9}};
+        for(int i=0;i<next.size();++i){
+            int previous=next.previousChunk(i,dx,dz);
+            if(previous>=0){
+                nextBase.replaceChunk(i,baseline.chunk(previous),true);
+                next.replaceChunk(i,w.chunk(previous),w.chunk(previous).dirty||next.seamChanged(i,dx,dz));
+            }else{
+                auto generated=generateChunk(next.origin(i));
+                nextBase.replaceChunk(i,generated,true);next.replaceChunk(i,generated,true);
+            }
+        }
+        baseline=std::move(nextBase); w=std::move(next);applyChanges(w,dx,dz,true);return true;
     }
     bool save(const std::string& path,const World& w,const Camera& c,const Survival& s,int selected,bool third){
         if(!active||path.empty())return false;collect(w);

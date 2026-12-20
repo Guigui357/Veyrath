@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <algorithm>
+#include <limits>
 #include <cstdint>
 #include <vector>
 
@@ -65,6 +67,21 @@ public:
         return {N*(i%dims[0]), N*(i/dims[0]/dims[2]), N*(i/dims[0]%dims[2])};
     }
     const Chunk& chunk(int i) const { return chunks[i]; }
+    void replaceChunk(int i,const Chunk& c,bool dirty) {
+        chunks[i]=c; chunks[i].dirty=dirty; pending|=dirty;
+    }
+    int dirtyCount() const { return int(std::count_if(chunks.begin(),chunks.end(),[](const Chunk& c){return c.dirty;})); }
+    // Map a new local chunk to its previous location after shifting the window.
+    int previousChunk(int i,int dx,int dz) const {
+        auto p=origin(i); p[0]+=dx; p[2]+=dz;
+        return valid(p)?index(grid(p)):-1;
+    }
+    bool seamChanged(int i,int dx,int dz) const {
+        auto p=origin(i),old=p;old[0]+=dx;old[2]+=dz;
+        for(int d:{0,2}) for(int step:{-N,N})
+            if(valid(shifted(p,d,step))!=valid(shifted(old,d,step))) return true;
+        return false;
+    }
     Block get(Point p) const {
         return valid(p) ? chunk(index(grid(p))).at(local(p)) : Block::Air;
     }
@@ -90,6 +107,16 @@ private:
     }
 public:
     void invalidate() { for(auto& c:chunks) c.dirty=true; pending=true; }
+    template<class F> void updateDirtyNear(F&& rebuild,Point center,int budget) {
+        if(!pending || budget<=0) return;
+        std::vector<int> order;
+        for(int i=0;i<size();++i) if(chunks[i].dirty) order.push_back(i);
+        auto distance=[&](int i){auto p=origin(i);int x=p[0]+N/2-center[0],y=p[1]+N/2-center[1],z=p[2]+N/2-center[2];return x*x+y*y+z*z;};
+        const int count=std::min(budget,int(order.size()));
+        std::partial_sort(order.begin(),order.begin()+count,order.end(),[&](int a,int b){return distance(a)<distance(b);});
+        for(int j=0;j<count;++j){int i=order[j];rebuild(i);chunks[i].dirty=false;}
+        pending=count<int(order.size());
+    }
     template<class F> void updateDirty(F&& rebuild) {
         if (!pending) return;
         for (int i=0; i<size(); ++i) {
