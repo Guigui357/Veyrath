@@ -1,34 +1,51 @@
+
 name: Veyrath Android APK
+
 on:
   workflow_dispatch:
   push:
     paths-ignore:
       - '**.md'
+
 jobs:
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+
       - name: Install Android toolchain
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1"
+
       - name: Generate SDL Android project
         run: cmake -P cmake/Android.cmake
+
       - name: Build APK
         working-directory: build/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=2 assembleDebug
+
       - name: Verify and collect APK
         run: |
           mkdir -p dist
           cp build/android/app/build/outputs/apk/debug/app-debug.apk dist/Veyrath-6.0-Mobile.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/Veyrath-6.0-Mobile.apk
+
       - uses: actions/upload-artifact@v4
         with:
           name: Veyrath-Android
