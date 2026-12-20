@@ -1,0 +1,117 @@
+name: Veyrath iOS
+on:
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: Assinar com certificado de desenvolvimento e perfil do dispositivo
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Proteger dados dos aparelhos registrados
+        if: inputs.signed && !github.event.repository.private
+        run: |
+          echo 'Para evitar publicar os dados do perfil, use um repositório privado para a assinatura.'
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir projeto e preparar versão iOS
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          test -f src/infinite.hpp
+          cat >> CMakeLists.txt <<'CMAKE'
+
+          if(IOS)
+            set_target_properties(Veyrath PROPERTIES
+              MACOSX_BUNDLE_SHORT_VERSION_STRING "6.2.1"
+              MACOSX_BUNDLE_BUNDLE_VERSION "621"
+              XCODE_ATTRIBUTE_MARKETING_VERSION "6.2.1"
+              XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "621"
+              XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "dev.gui.voxel"
+              XCODE_ATTRIBUTE_INFOPLIST_KEY_UISupportedInterfaceOrientations "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+              XCODE_ATTRIBUTE_INFOPLIST_KEY_UIRequiresFullScreen YES)
+          endif()
+          CMAKE
+          cmake -S . -B build/ios -G Xcode \
+            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+      - name: Compilar para iPhone e iPad
+        run: |
+          set -euo pipefail
+          cmake --build build/ios --config Release --target Veyrath --parallel 3 -- CODE_SIGNING_ALLOWED=NO
+          app="$(find build/ios -type d -name Veyrath.app -print -quit)"
+          test -n "$app"
+          mkdir -p Payload
+          ditto "$app" Payload/Veyrath.app
+          xcrun lipo -verify_arch arm64 Payload/Veyrath.app/Veyrath
+          plutil -lint Payload/Veyrath.app/Info.plist
+          echo 'FLAVOR=unsigned' >> "$GITHUB_ENV"
+      - name: Assinar para desenvolvimento
+        if: inputs.signed
+        env:
+          CERT: ${{ secrets.IOS_P12_BASE64 }}
+          PASS: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE: ${{ secrets.IOS_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          : "${CERT:?Configure IOS_P12_BASE64}" "${PROFILE:?Configure IOS_PROFILE_BASE64}"
+          tmp="$(mktemp -d)"
+          key="$tmp/sign.keychain-db"
+          trap 'security delete-keychain "$key" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$key"
+          security unlock-keychain -p "$password" "$key"
+          printf '%s' "$CERT" | base64 -D > "$tmp/cert.p12"
+          security import "$tmp/cert.p12" -k "$key" -P "$PASS" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$key" >/dev/null
+          app=Payload/Veyrath.app
+          printf '%s' "$PROFILE" | base64 -D > "$app/embedded.mobileprovision"
+          security cms -D -i "$app/embedded.mobileprovision" > "$tmp/profile.plist"
+          python3 - "$tmp" <<'PY'
+          import hashlib, plistlib, pathlib, sys, subprocess
+          d=pathlib.Path(sys.argv[1])
+          profile=plistlib.loads((d/'profile.plist').read_bytes())
+          e=profile['Entitlements']
+          assert e.get('get-task-allow') and profile.get('ProvisionedDevices'), 'Use um perfil de desenvolvimento para dispositivos registrados'
+          bundle=e['application-identifier'].split('.',1)[1]
+          assert '*' not in bundle, 'Use um App ID explícito'
+          app=pathlib.Path('Payload/Veyrath.app/Info.plist')
+          info=plistlib.loads(app.read_bytes())
+          info['CFBundleIdentifier']=bundle
+          app.write_bytes(plistlib.dumps(info,fmt=plistlib.FMT_BINARY))
+          (d/'entitlements.plist').write_bytes(plistlib.dumps(e))
+          ids=subprocess.check_output(['security','find-identity','-v','-p','codesigning',str(d/'sign.keychain-db')],text=True)
+          for cert in profile['DeveloperCertificates']:
+              fingerprint=hashlib.sha1(cert).hexdigest().upper()
+              if fingerprint in ids:
+                  (d/'identity').write_text(fingerprint)
+                  break
+          else:
+              sys.exit('O certificado não corresponde ao perfil')
+          PY
+          codesign --force --sign "$(cat "$tmp/identity")" --keychain "$key" --entitlements "$tmp/entitlements.plist" --timestamp=none "$app"
+          codesign --verify --strict --verbose "$app"
+          echo 'FLAVOR=development' >> "$GITHUB_ENV"
+      - name: Empacotar e verificar IPA
+        run: |
+          set -euo pipefail
+          file="Veyrath-6.2.1-$FLAVOR.ipa"
+          ditto -c -k --keepParent --norsrc Payload "$file"
+          unzip -tq "$file"
+          unzip -Z1 "$file" | grep -Fx 'Payload/Veyrath.app/Veyrath'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veyrath-iOS-${{ env.FLAVOR }}
+          path: Veyrath-*.ipa
+          if-no-files-found: error
+          retention-days: 3
